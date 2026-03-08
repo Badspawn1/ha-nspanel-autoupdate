@@ -1,0 +1,296 @@
+# =============================================================================
+# NSPanel HA Blueprint - Auto-Update Package
+# =============================================================================
+# Automatisiert alle drei Update-Schritte:
+#   1. ESPHome Firmware (OTA, sequentiell pro Panel)
+#   2. Blueprint (Download von GitHub + Reload)
+#   3. TFT Display (sequentiell pro Panel)
+#
+# Einbindung in configuration.yaml:
+#   homeassistant:
+#     packages:
+#       nspanel_update: !include packages/nspanel_update.yaml
+#
+# Manueller Trigger über Developer Tools > Events:
+#   Event Type: nspanel_force_update
+#
+# WICHTIG - Vor Erstbenutzung prüfen:
+#   1. Blueprint-Pfad: ls /config/blueprints/automation/Blackymas/
+#   2. Entity-IDs in Developer Tools > States verifizieren
+#   3. Gerätenamen in input_text.nspanel_device_list eintragen
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Versions-Erkennung
+# -----------------------------------------------------------------------------
+
+rest:
+  - resource: "https://api.github.com/repos/Blackymas/NSPanel_HA_Blueprint/releases/latest"
+    scan_interval: 21600 # alle 6 Stunden
+    headers:
+      Accept: "application/vnd.github.v3+json"
+    sensor:
+      - name: "NSPanel Blueprint Latest Version"
+        unique_id: nspanel_blueprint_latest_version
+        value_template: "{{ value_json.tag_name }}"
+        icon: mdi:github
+        json_attributes:
+          - html_url
+          - name
+          - published_at
+
+template:
+  - binary_sensor:
+      - name: "NSPanel Update Available"
+        unique_id: nspanel_update_available
+        icon: mdi:update
+        device_class: update
+        state: >
+          {% set panels = states('input_text.nspanel_device_list').split(',') | map('trim') | list %}
+          {% set ns = namespace(update_available=false) %}
+          {% for panel in panels %}
+            {% if is_state('update.' ~ panel ~ '_firmware', 'on') %}
+              {% set ns.update_available = true %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.update_available }}
+
+# -----------------------------------------------------------------------------
+# Konfigurations-Entitäten
+# -----------------------------------------------------------------------------
+
+input_boolean:
+  nspanel_auto_update_enabled:
+    name: "NSPanel Auto-Update Enabled"
+    icon: mdi:auto-fix
+
+input_text:
+  nspanel_device_list:
+    name: "NSPanel Device Names"
+    # Komma-getrennte Gerätenamen wie in ESPHome definiert.
+    # Beispiel: "nspanel_office,nspanel_bedroom,nspanel_kitchen,nspanel_garage"
+    initial: ""
+    max: 255
+    icon: mdi:format-list-bulleted
+
+input_number:
+  nspanel_tft_update_timeout:
+    name: "TFT Update Timeout (Minuten)"
+    min: 5
+    max: 30
+    step: 1
+    initial: 20
+    unit_of_measurement: "min"
+    icon: mdi:timer-outline
+
+# -----------------------------------------------------------------------------
+# Shell Commands
+# -----------------------------------------------------------------------------
+# Blueprint-Pfad ggf. anpassen!
+
+shell_command:
+  nspanel_download_blueprint: >-
+    curl -sSL
+    -o /config/blueprints/automation/Blackymas/nspanel_blueprint.yaml
+    "https://raw.githubusercontent.com/Blackymas/NSPanel_HA_Blueprint/main/nspanel_blueprint.yaml"
+
+# -----------------------------------------------------------------------------
+# Scripts
+# -----------------------------------------------------------------------------
+
+script:
+  # Script 1: ESPHome Firmware Update (sequentiell)
+  nspanel_update_firmware_all:
+    alias: "NSPanel - Update All Firmware"
+    icon: mdi:chip
+    mode: single
+    sequence:
+      - variables:
+          panels: >
+            {{ states('input_text.nspanel_device_list').split(',')
+               | map('trim') | reject('eq', '') | list }}
+      - repeat:
+          count: "{{ panels | length }}"
+          sequence:
+            - variables:
+                device: "{{ panels[repeat.index - 1] }}"
+                update_entity: "update.{{ device }}_firmware"
+            - if:
+                - condition: template
+                  value_template: "{{ is_state(update_entity, 'on') }}"
+              then:
+                - action: notify.persistent_notification
+                  data:
+                    title: "NSPanel Update"
+                    message: "Starte Firmware-Update für {{ device }}..."
+                - action: update.install
+                  target:
+                    entity_id: "{{ update_entity }}"
+                - wait_template: >
+                    {{ is_state(update_entity, 'off')
+                       or is_state(update_entity, 'unavailable') }}
+                  timeout:
+                    minutes: 10
+                  continue_on_timeout: true
+                - wait_template: >
+                    {{ not is_state(update_entity, 'unavailable') }}
+                  timeout:
+                    minutes: 5
+                  continue_on_timeout: true
+                - delay:
+                    seconds: 30
+                - action: notify.persistent_notification
+                  data:
+                    title: "NSPanel Update"
+                    message: >
+                      Firmware-Update für {{ device }}
+                      {{ 'abgeschlossen' if is_state(update_entity, 'off')
+                         else 'möglicherweise fehlgeschlagen (Timeout)' }}.
+
+  # Script 2: Blueprint Update
+  nspanel_update_blueprint:
+    alias: "NSPanel - Update Blueprint"
+    icon: mdi:file-download
+    mode: single
+    sequence:
+      - action: shell_command.nspanel_download_blueprint
+        response_variable: download_result
+      - if:
+          - condition: template
+            value_template: "{{ download_result.returncode == 0 }}"
+        then:
+          - action: automation.reload
+          - delay:
+              seconds: 10
+          - action: notify.persistent_notification
+            data:
+              title: "NSPanel Update"
+              message: "Blueprint aktualisiert und Automations neu geladen."
+        else:
+          - action: notify.persistent_notification
+            data:
+              title: "NSPanel Update FEHLER"
+              message: >
+                Blueprint-Download fehlgeschlagen!
+                Return-Code: {{ download_result.returncode }}
+                Fehler: {{ download_result.stderr }}
+
+  # Script 3: TFT Display Update (sequentiell)
+  nspanel_update_tft_all:
+    alias: "NSPanel - Update All TFT Displays"
+    icon: mdi:monitor-cellphone
+    mode: single
+    sequence:
+      - variables:
+          panels: >
+            {{ states('input_text.nspanel_device_list').split(',')
+               | map('trim') | reject('eq', '') | list }}
+          timeout_min: "{{ states('input_number.nspanel_tft_update_timeout') | int }}"
+      - repeat:
+          count: "{{ panels | length }}"
+          sequence:
+            - variables:
+                device: "{{ panels[repeat.index - 1] }}"
+                tft_entity: "button.{{ device }}_update_tft_display"
+            - action: notify.persistent_notification
+              data:
+                title: "NSPanel Update"
+                message: >
+                  Starte TFT-Update für {{ device }}...
+                  (Timeout: {{ timeout_min }} Min.)
+            - action: button.press
+              target:
+                entity_id: "{{ tft_entity }}"
+            - delay:
+                seconds: 30
+            - wait_template: >
+                {{ not is_state(tft_entity, 'unavailable') }}
+              timeout:
+                minutes: "{{ timeout_min }}"
+              continue_on_timeout: true
+            - delay:
+                minutes: 1
+            - action: notify.persistent_notification
+              data:
+                title: "NSPanel Update"
+                message: "TFT-Update für {{ device }} abgeschlossen."
+
+  # Script 4: Vollständiger Update-Orchestrator
+  nspanel_full_update:
+    alias: "NSPanel - Full Update Sequence"
+    icon: mdi:update
+    mode: single
+    sequence:
+      - action: notify.persistent_notification
+        data:
+          title: "NSPanel Update"
+          message: "Phase 1/3: ESPHome Firmware-Updates starten..."
+      - action: script.nspanel_update_firmware_all
+      - delay:
+          minutes: 2
+
+      - action: notify.persistent_notification
+        data:
+          title: "NSPanel Update"
+          message: "Phase 2/3: Blueprint-Update starten..."
+      - action: script.nspanel_update_blueprint
+      - delay:
+          minutes: 1
+
+      - action: notify.persistent_notification
+        data:
+          title: "NSPanel Update"
+          message: "Phase 3/3: TFT-Display-Updates starten..."
+      - action: script.nspanel_update_tft_all
+
+      - action: notify.persistent_notification
+        data:
+          title: "NSPanel Update abgeschlossen"
+          message: >
+            Alle NSPanel-Updates abgeschlossen um {{ now().strftime('%H:%M') }}.
+
+# -----------------------------------------------------------------------------
+# Automation
+# -----------------------------------------------------------------------------
+
+automation:
+  - id: nspanel_weekly_update
+    alias: "NSPanel - Wöchentliches Update"
+    description: "Prüft und installiert NSPanel-Updates jeden Sonntag um 03:00"
+    mode: single
+
+    triggers:
+      - trigger: time
+        at: "03:00:00"
+        id: scheduled
+      - trigger: event
+        event_type: nspanel_force_update
+        id: manual
+
+    conditions:
+      - condition: or
+        conditions:
+          - condition: trigger
+            id: manual
+          - condition: template
+            value_template: "{{ now().weekday() == 6 }}"
+      - condition: state
+        entity_id: input_boolean.nspanel_auto_update_enabled
+        state: "on"
+      - condition: or
+        conditions:
+          - condition: trigger
+            id: manual
+          - condition: state
+            entity_id: binary_sensor.nspanel_update_available
+            state: "on"
+
+    actions:
+      - action: notify.persistent_notification
+        data:
+          title: "NSPanel Update"
+          message: >
+            Neues NSPanel-Update erkannt
+            ({{ states('sensor.nspanel_blueprint_latest_version') }}).
+            Starte vollständige Update-Sequenz...
+      - action: script.nspanel_full_update
