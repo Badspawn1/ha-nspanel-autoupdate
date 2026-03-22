@@ -40,18 +40,18 @@ rest:
           - published_at
 
 template:
-  - binary_sensor:
+  - trigger:
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: input_text.nspanel_device_list
+    binary_sensor:
       - name: "NSPanel Update Available"
         unique_id: nspanel_update_available
         icon: mdi:update
         device_class: update
-        triggers:
-          - trigger: time_pattern
-            minutes: "/5"
-          - trigger: homeassistant
-            event: start
-          - trigger: state
-            entity_id: input_text.nspanel_device_list
         state: >
           {% set panels = states('input_text.nspanel_device_list').split(',') | map('trim') | list %}
           {% set ns = namespace(update_available=false) %}
