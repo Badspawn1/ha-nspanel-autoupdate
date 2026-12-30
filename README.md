@@ -48,37 +48,51 @@ Pruefe per SSH oder File Editor, dass die Blueprint-Datei unter folgendem Pfad l
 /config/blueprints/automation/Blackymas/nspanel_blueprint.yaml
 ```
 
-Falls der Pfad abweicht, passe die `shell_command` in `nspanel_update.yaml` (Zeile 92-95) entsprechend an.
+Falls der Pfad abweicht, passe die `shell_command` in `nspanel_update.yaml` entsprechend an.
 
-### 4. Entity-IDs pruefen
+### 4. AutoUpdate-Schalter in ESPHome anlegen
+
+Die Panels werden automatisch erkannt. Fuege dazu in die ESPHome-Config jedes Panels, das aktualisiert werden soll, einen Template Switch ein und installiere die Config auf dem Panel:
+
+```yaml
+switch:
+  - platform: template
+    name: "NSPanel AutoUpdate"
+    id: nspanel_autoupdate
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+```
+
+Es werden nur Panels aktualisiert, deren Schalter auf `on` steht.
+
+### 5. Entity-IDs pruefen
 
 Oeffne **Developer Tools > States** und verifiziere fuer jedes NSPanel:
 
 | Was | Entity-Muster | Beispiel |
 |-----|---------------|----------|
+| AutoUpdate-Schalter | `switch.<name>_nspanel_autoupdate` | `switch.nspanelwz_nspanel_autoupdate` |
 | Firmware-Update | `update.<name>_firmware` | `update.nspanelwz_firmware` |
 | TFT-Update | `button.<name>_update_tft_display` | `button.nspanelwz_update_tft_display` |
 
 Der `<name>` ist der Geraetename, den du in ESPHome vergeben hast.
 
-> **Hinweis:** Falls das TFT-Update bei dir ein `switch` statt `button` ist, aendere in `nspanel_update.yaml` Zeile 194 `button.` zu `switch.` und Zeile 201 `button.press` zu `switch.turn_on`.
+> **Hinweis:** Falls das TFT-Update bei dir ein `switch` statt `button` ist, aendere in `nspanel_update.yaml` im Script `nspanel_update_tft_all` bei `tft_entity` `button.` zu `switch.` und `button.press` zu `switch.turn_on`.
 
-### 5. Home Assistant neu starten
+### 6. Home Assistant neu starten
 
 **Settings > System > Restart** - ein YAML-Neuladen reicht nicht, da `input_*`, `rest` und `shell_command` nur beim Systemstart geladen werden.
 
-### 6. Geraete konfigurieren
+### 7. Auto-Update aktivieren
 
 Nach dem Neustart:
 
 1. Oeffne **Developer Tools > States**
-2. Suche `input_text.nspanel_device_list` und setze den Wert auf deine Geraetenamen (komma-getrennt):
-   ```
-   nspanelazl,nspanelb,nspanelsz,nspanelwz
-   ```
-3. Suche `input_boolean.nspanel_auto_update_enabled` und setze ihn auf `on`
+2. Pruefe, dass `sensor.nspanel_discovered_devices` alle gewuenschten Panels auflistet
+3. Schalte `input_boolean.nspanel_auto_update_enabled` ein
 
-### 7. Einzeln testen
+### 8. Einzeln testen
 
 Teste jedes Script einzeln ueber **Developer Tools > Services**:
 
@@ -97,7 +111,7 @@ service: script.nspanel_update_tft_all
 
 ### Automatischer Betrieb
 
-Die Automation laeuft **jeden Sonntag um 03:00** und prueft:
+Die Automation laeuft **jeden Sonntag um 07:00** und prueft:
 - Ist der Master-Schalter (`input_boolean.nspanel_auto_update_enabled`) aktiv?
 - Ist ein Firmware-Update fuer mindestens ein Panel verfuegbar?
 
@@ -118,7 +132,7 @@ Dies startet den kompletten Update-Zyklus sofort (unabhaengig von Wochentag und 
 | Entity | Beschreibung | Standard |
 |--------|-------------|----------|
 | `input_boolean.nspanel_auto_update_enabled` | Master-Schalter | `off` |
-| `input_text.nspanel_device_list` | Komma-getrennte Geraetenamen | leer |
+| `switch.<name>_nspanel_autoupdate` | Panel ins Auto-Update einbeziehen (ESPHome) | je nach ESPHome-Config |
 | `input_number.nspanel_tft_update_timeout` | TFT-Update Timeout pro Panel | 20 Min. |
 
 ## Update-Ablauf
@@ -158,7 +172,7 @@ Fertig-Benachrichtigung
 | Szenario | Verhalten |
 |----------|-----------|
 | Firmware-OTA Timeout | Panel wird uebersprungen, naechstes Panel folgt |
-| Blueprint-Download fehlgeschlagen | Fehler-Notification, TFT-Phase laeuft trotzdem |
+| Blueprint-Download fehlgeschlagen | Bei HTTP-Fehlern bleibt die alte Datei erhalten, Fehler-Notification, TFT-Phase laeuft trotzdem |
 | TFT-Upload Timeout | Panel wird uebersprungen, naechstes Panel folgt |
 | GitHub API nicht erreichbar | Sensor bleibt `unknown`, kein Update ausgeloest |
 | Automation laeuft bereits | `mode: single` verhindert Doppelausfuehrung |
