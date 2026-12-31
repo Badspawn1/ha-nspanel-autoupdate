@@ -58,10 +58,8 @@ Die Panels werden automatisch erkannt. Fuege dazu in die ESPHome-Config jedes Pa
 switch:
   - platform: template
     name: "NSPanel AutoUpdate"
-    id: nspanel_autoupdate
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
-    entity_category: config
 ```
 
 Es werden nur Panels aktualisiert, deren Schalter auf `on` steht.
