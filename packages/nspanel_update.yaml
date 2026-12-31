@@ -14,14 +14,14 @@
 # Manueller Trigger über Developer Tools > Events:
 #   Event Type: nspanel_force_update
 #
-# WICHTIG - Vor Erstbenutzung prüfen:
-#   1. Blueprint-Pfad: ls /config/blueprints/automation/Blackymas/
-#   2. Entity-IDs in Developer Tools > States verifizieren
-#   3. Gerätenamen in input_text.nspanel_device_list eintragen
+# WICHTIG - Vor Erstbenutzung:
+#   1. ESPHome: Template Switch "NSPanel AutoUpdate" in jede Panel-Config einfügen
+#   2. Blueprint-Pfad prüfen: ls /config/blueprints/automation/Blackymas/
+#   3. Entity-IDs in Developer Tools > States verifizieren
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# Versions-Erkennung
+# Versions-Erkennung & Auto-Discovery
 # -----------------------------------------------------------------------------
 
 rest:
@@ -40,20 +40,31 @@ rest:
           - published_at
 
 template:
-  - trigger:
-      - trigger: time_pattern
-        minutes: "/5"
-      - trigger: homeassistant
-        event: start
-      - trigger: state
-        entity_id: input_text.nspanel_device_list
+  - sensor:
+      - name: "NSPanel Discovered Devices"
+        unique_id: nspanel_discovered_devices
+        icon: mdi:devices
+        state: >
+          {% set ns = namespace(panels=[]) %}
+          {% for entity in states.switch
+             if entity.entity_id.endswith('_nspanel_autoupdate')
+             and entity.state == 'on' %}
+            {% set name = entity.entity_id | replace('switch.', '') | replace('_nspanel_autoupdate', '') %}
+            {% set ns.panels = ns.panels + [name] %}
+          {% endfor %}
+          {{ ns.panels | sort | join(',') }}
+        attributes:
+          count: >
+            {{ states('sensor.nspanel_discovered_devices').split(',')
+               | reject('eq', '') | list | length }}
+
     binary_sensor:
       - name: "NSPanel Update Available"
         unique_id: nspanel_update_available
         icon: mdi:update
         device_class: update
         state: >
-          {% set panels = states('input_text.nspanel_device_list').split(',') | map('trim') | list %}
+          {% set panels = states('sensor.nspanel_discovered_devices').split(',') | reject('eq', '') | list %}
           {% set ns = namespace(update_available=false) %}
           {% for panel in panels %}
             {% if is_state('update.' ~ panel ~ '_firmware', 'on') %}
@@ -70,15 +81,6 @@ input_boolean:
   nspanel_auto_update_enabled:
     name: "NSPanel Auto-Update Enabled"
     icon: mdi:auto-fix
-
-input_text:
-  nspanel_device_list:
-    name: "NSPanel Device Names"
-    # Komma-getrennte Gerätenamen wie in ESPHome definiert.
-    # Beispiel: "nspanel_office,nspanel_bedroom,nspanel_kitchen,nspanel_garage"
-    initial: ""
-    max: 255
-    icon: mdi:format-list-bulleted
 
 input_number:
   nspanel_tft_update_timeout:
@@ -97,7 +99,7 @@ input_number:
 
 shell_command:
   nspanel_download_blueprint: >-
-    curl -sSL
+    curl -fsSL
     -o /config/blueprints/automation/Blackymas/nspanel_blueprint.yaml
     "https://raw.githubusercontent.com/Blackymas/NSPanel_HA_Blueprint/main/nspanel_blueprint.yaml"
 
@@ -114,8 +116,8 @@ script:
     sequence:
       - variables:
           panels: >
-            {{ states('input_text.nspanel_device_list').split(',')
-               | map('trim') | reject('eq', '') | list }}
+            {{ states('sensor.nspanel_discovered_devices').split(',')
+               | reject('eq', '') | list }}
       - repeat:
           count: "{{ panels | length }}"
           sequence:
@@ -190,8 +192,8 @@ script:
     sequence:
       - variables:
           panels: >
-            {{ states('input_text.nspanel_device_list').split(',')
-               | map('trim') | reject('eq', '') | list }}
+            {{ states('sensor.nspanel_discovered_devices').split(',')
+               | reject('eq', '') | list }}
           timeout_min: "{{ states('input_number.nspanel_tft_update_timeout') | int }}"
       - repeat:
           count: "{{ panels | length }}"
@@ -263,12 +265,12 @@ script:
 automation:
   - id: nspanel_weekly_update
     alias: "NSPanel - Wöchentliches Update"
-    description: "Prüft und installiert NSPanel-Updates jeden Sonntag um 03:00"
+    description: "Prüft und installiert NSPanel-Updates jeden Sonntag um 07:00"
     mode: single
 
     triggers:
       - trigger: time
-        at: "03:00:00"
+        at: "07:00:00"
         id: scheduled
       - trigger: event
         event_type: nspanel_force_update
